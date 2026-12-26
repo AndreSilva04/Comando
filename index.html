@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Comando ESP32</title>
+<style>
+:root{color-scheme:light dark;--bg:#e9eef0;--fg:#132a33;--card:#fff;--line:#b9c7cc;--acc:#e8a200}
+@media(prefers-color-scheme:dark){:root{--bg:#10242c;--fg:#e6f0f2;--card:#18343f;--line:#36555f}}
+body{margin:0 auto;max-width:28rem;padding:12px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
+header,.row{display:flex;gap:10px;align-items:center;justify-content:space-between}
+h1{font-size:1.2rem;margin:0}h2{font-size:1rem;margin:18px 0 6px}
+button,input[type=number]{font:inherit;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+#ligar{background:var(--acc);color:#132a33;border:0;font-weight:600}
+#pad{position:relative;width:240px;height:240px;margin:16px auto 6px;border-radius:50%;border:2px solid var(--line);background:var(--card);touch-action:none}
+#knob{position:absolute;width:80px;height:80px;left:80px;top:80px;border-radius:50%;background:var(--acc)}
+#pos{text-align:center;font-variant-numeric:tabular-nums}
+input[type=range]{flex:1;accent-color:var(--acc)}
+input[type=number]{width:4.5rem}
+#dados{display:grid;grid-template-columns:repeat(auto-fill,minmax(8rem,1fr));gap:8px}
+#dados div{background:var(--card);border-radius:8px;padding:8px}
+#dados b{display:block;font-size:1.6rem;font-variant-numeric:tabular-nums}
+pre{background:var(--card);border-radius:8px;padding:8px;height:8rem;overflow:auto;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<header><h1 id="estado">Desligado</h1><button id="ligar">Ligar</button></header>
+
+<div id="pad"><div id="knob"></div></div>
+<div id="pos">x 0, y 0</div>
+
+<h2>Velocidade de referência</h2>
+<div class="row">
+  <input type="range" id="barra" min="0" max="100" value="0" aria-label="Velocidade">
+  <input type="number" id="num" min="0" max="100" value="0" aria-label="Valor da velocidade">
+  <button id="enviar">Enviar</button>
+</div>
+
+<h2>Telemetria</h2>
+<div id="dados"></div>
+<pre id="log"></pre>
+
+<script>
+const UART='6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+      RXID='6e400002-b5a3-f393-e0a9-e50e24dcca9e',
+      TXID='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const $=id=>document.getElementById(id);
+let dev,rx,aEnviar=false,joy=null,vel=null,x=0,y=0,premido=false,buf='';
+const tiles={};
+
+function log(t){const l=$('log');l.textContent=(l.textContent+t+'\n').slice(-3000);l.scrollTop=l.scrollHeight}
+
+// uma escrita BLE de cada vez; só o valor mais recente fica em espera
+async function bombear(){
+  if(aEnviar||!rx)return;
+  aEnviar=true;
+  try{
+    while(rx&&(joy||vel)){
+      let m;
+      if(vel){m=vel;vel=null}else{m=joy;joy=null}
+      await rx.writeValue(new TextEncoder().encode(m+'\n'));
+    }
+  }catch(e){log('Falha ao enviar: '+e.message)}
+  aEnviar=false;
+}
+const enviarJoy=()=>{if(rx){joy=`J,${x},${y}`;bombear()}};
+
+function receber(e){
+  buf+=new TextDecoder().decode(e.target.value);
+  const linhas=buf.split('\n');buf=linhas.pop();
+  for(const l of linhas){
+    log(l.trim());
+    const m=l.trim().match(/^([\w ]{1,16}):\s*(-?[\d.]+)$/);
+    if(!m)continue;
+    if(!tiles[m[1]]){
+      const d=document.createElement('div');
+      d.append(m[1],document.createElement('b'));
+      $('dados').append(d);tiles[m[1]]=d.lastChild;
+    }
+    tiles[m[1]].textContent=m[2];
+  }
+}
+
+function desligado(){rx=null;joy=vel=null;$('estado').textContent='Desligado';$('ligar').textContent='Ligar'}
+
+$('ligar').onclick=async()=>{
+  if(dev&&dev.gatt.connected){dev.gatt.disconnect();return}
+  if(!navigator.bluetooth){log('Abre esta página no Chrome para Android, por https.');return}
+  try{
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[UART]}]});
+    dev.ongattserverdisconnected=desligado;
+    $('estado').textContent='A ligar...';
+    const s=await(await dev.gatt.connect()).getPrimaryService(UART);
+    const tx=await s.getCharacteristic(TXID);
+    tx.addEventListener('characteristicvaluechanged',receber);
+    await tx.startNotifications();
+    rx=await s.getCharacteristic(RXID);
+    $('estado').textContent='Ligado';$('ligar').textContent='Desligar';
+  }catch(e){desligado();log('Não ligou: '+e.message)}
+};
+
+const pad=$('pad'),knob=$('knob');
+function mover(px,py){
+  knob.style.transform=`translate(${px*80}px,${-py*80}px)`;
+  x=Math.round(px*100);y=Math.round(py*100);
+  $('pos').textContent=`x ${x}, y ${y}`;
+}
+function arrastar(e){
+  const r=pad.getBoundingClientRect();
+  let px=(e.clientX-r.left-r.width/2)/80,py=(r.top+r.height/2-e.clientY)/80;
+  const n=Math.max(1,Math.hypot(px,py));
+  mover(px/n,py/n);
+}
+pad.onpointerdown=e=>{premido=true;pad.setPointerCapture(e.pointerId);arrastar(e);enviarJoy()};
+pad.onpointermove=e=>{if(premido)arrastar(e)};
+pad.onpointerup=pad.onpointercancel=()=>{premido=false;mover(0,0);enviarJoy()};
+setInterval(()=>{if(premido)enviarJoy()},100);
+
+$('barra').oninput=()=>$('num').value=$('barra').value;
+$('num').oninput=()=>$('barra').value=$('num').value;
+$('enviar').onclick=()=>{
+  if(!rx){log('Liga primeiro ao ESP32.');return}
+  $('num').value=$('barra').value;
+  vel='V,'+$('barra').value;log('Enviado '+vel);bombear();
+};
+</script>
+</body>
+</html>
